@@ -124,6 +124,7 @@ All settings live in `.env` (see [`.env.example`](.env.example)).
 | `SPEECH_API_KEY` *or* `SPEECH_APP_ID` + `SPEECH_ACCESS_TOKEN` | Doubao streaming speech recognition |
 | `ASR_RESOURCE_ID` | ASR resource (e.g. `volc.seedasr.sauc.duration`) |
 | `TTS_VOICE` | Doubao TTS voice for the tutor |
+| `STORY_VOICE` | Doubao TTS voice for the chapter-story storyteller |
 | `ACCESS_KEYS` | Comma-separated user keys (leave empty for open LAN use) |
 | `HTTPS_PORT`, `HTTP_PORT` | Server ports (default 8443 / 8080) |
 

@@ -188,11 +188,12 @@ function audioUnlock() {
 
 // Tutor speed setting -> Doubao speech_rate (-50..50); the 🐢 button is always clearly slower.
 const voiceRate = (slow) => (slow ? -40 : prefs.rate <= 0.8 ? -25 : prefs.rate <= 0.95 ? -10 : 0);
-const voiceUrl = (text, slow) => `/api/tutor/tts?text=${encodeURIComponent(text)}&rate=${voiceRate(slow)}&key=${encodeURIComponent(B.key())}`;
+// who: 'tutor' (male tutor voice) or 'story' (the storyteller of the chapter stories, female voice).
+const voiceUrl = (text, slow, who = 'tutor') => `/api/tutor/tts?text=${encodeURIComponent(text)}&rate=${voiceRate(slow)}${who === 'story' ? '&v=story' : ''}&key=${encodeURIComponent(B.key())}`;
 
-function loadVoice(text, slow = false) {
+function loadVoice(text, slow = false, who = 'tutor') {
   if (!pctx || prefs.voice === 'phone' || !text) return null;
-  const url = voiceUrl(text, slow);
+  const url = voiceUrl(text, slow, who);
   if (!buffers.has(url)) {
     const p = fetch(url).then((r) => { if (!r.ok) throw new Error(`voice ${r.status}`); return r.arrayBuffer(); })
       .then((ab) => new Promise((ok, bad) => pctx.decodeAudioData(ab, ok, bad)));
@@ -204,6 +205,25 @@ function loadVoice(text, slow = false) {
 }
 // Fetch upcoming sentences early so they start without delay.
 const preloadVoice = (...texts) => texts.forEach((t) => loadVoice(t)?.catch(() => {}));
+const preloadStory = (...texts) => texts.forEach((t) => loadVoice(t, false, 'story')?.catch(() => {}));
+
+// The storyteller reads LOUD: her voice goes through a gain + compressor (louder without distortion).
+let loudOut = null;
+function storyOut() {
+  if (!loudOut) {
+    const gain = pctx.createGain();
+    gain.gain.value = 2.2;
+    const comp = pctx.createDynamicsCompressor();
+    comp.threshold.value = -14;
+    comp.knee.value = 6;
+    comp.ratio.value = 12;
+    comp.attack.value = 0.003;
+    comp.release.value = 0.2;
+    gain.connect(comp).connect(analyser);
+    loudOut = gain;
+  }
+  return loudOut;
+}
 
 function stopVoice() {
   playToken++;
@@ -220,11 +240,11 @@ function stopVoice() {
 }
 
 // onEnd(error): error = 'not-allowed' when the phone blocked audio (no recent tap).
-function say(text, slow = false, onEnd = null) {
+function say(text, slow = false, onEnd = null, who = 'tutor') {
   if (!text) return;
   stopVoice();
   const token = playToken;
-  const promise = loadVoice(text, slow);
+  const promise = loadVoice(text, slow, who);
   if (!promise) return phoneSay(text, slow, onEnd);
   promise.then(async (buf) => {
     if (token !== playToken) return;
@@ -235,7 +255,7 @@ function say(text, slow = false, onEnd = null) {
     }
     const src = pctx.createBufferSource();
     src.buffer = buf;
-    src.connect(analyser);
+    src.connect(who === 'story' ? storyOut() : analyser);
     current = src;
     faceState('speaking', true);
     startLips();
@@ -368,6 +388,7 @@ function resetRecButton(btn) {
 const recText = () => [...rec.segs.values()].map((s) => s.src).join('');
 
 B.onMessage = (msg) => {
+  if (P) return practiceMessage(msg);
   if (!rec) return;
   if (msg.type === 'seg') {
     rec.segs.set(msg.id, { src: msg.src.replace(/^\(demo\)\s*/, ''), final: msg.srcFinal });
@@ -454,6 +475,10 @@ const avatarUrl = () => TUTOR_FACE;
 const face = (size = '') => `<div class="t-face ${size}${hasPhoto() ? ' photo' : ''}" aria-hidden="true">${hasPhoto() ? `<div class="t-face-in"><div class="t-zoom"><img class="t-base" src="${avatarUrl()}" alt=""><img class="t-mouth m-small" src="mouth-small.jpg?v=1" alt=""><img class="t-mouth m-open" src="mouth-open.jpg?v=1" alt=""><img class="t-mouth m-round" src="mouth-round.jpg?v=1" alt=""></div></div>` : '<span>师</span>'}<i class="t-mood"></i></div>`;
 
 // Reactions: 'listening' while the learner speaks, 'great' / 'again' after a result.
+// The chapter stories' storyteller: a girl in hanfu (public/storyteller.jpg), her own picture.
+const STORY_FACE = 'storyteller.jpg?v=1';
+const sface = (size = '') => `<div class="t-face ${size} photo s-face" aria-hidden="true"><div class="t-face-in"><div class="t-zoom"><img class="t-base" src="${STORY_FACE}" alt=""></div></div><i class="t-mood"></i></div>`;
+
 function faceState(cls, on) {
   for (const el of view.querySelectorAll('.t-face')) el.classList.toggle(cls, on);
 }
@@ -519,7 +544,7 @@ const actions = {
   },
   open: (d) => openLesson(d.word),
   review: () => startReview(),
-  play: (d) => say(d.text, d.slow === '1'),
+  play: (d) => say(d.text, d.slow === '1', null, d.who === 'story' ? 'story' : 'tutor'),
   setLevel: (d) => { state.level = Number(d.level); save(); renderSettings(); },
   setGoal: (d) => { state.goal = Number(d.goal); save(); renderSettings(); },
   togglePinyin: (d, el) => {
@@ -633,7 +658,7 @@ async function renderHome() {
   });
   rows.push(`<div class="j-row" style="--x:50%">
       <button type="button" class="j-node chest${left ? '' : ' open'}" data-act="pathChest" data-level="${state.level}" data-chapter="${ch + 1}" data-left="${left}">🎁</button>
-      <small class="j-cap">${left ? `Chapter story · ${left} word${left > 1 ? 's' : ''} to go` : 'Chapter story is open!'}</small>
+      <small class="j-cap">${left ? `Chapter stories · ${left} word${left > 1 ? 's' : ''} to go` : 'Chapter stories are open!'}</small>
     </div>`);
   // Dotted line through the node centres.
   const pts = [...PATH_X.slice(0, words.length), 50].map((x, k) => [x, k * PATH_ROW + PATH_ROW / 2]);
@@ -642,7 +667,7 @@ async function renderHome() {
   // The chapter just finished: its story waits in a banner until it is opened once.
   const prevKey = `${state.level}-${ch}`;
   const banner = ch > 0 && !(state.chapterStories || {})[prevKey]
-    ? `<button type="button" class="j-banner" data-act="pathChest" data-level="${state.level}" data-chapter="${ch}" data-left="0">🎁 <span><b>Chapter ${ch} story is ready!</b> A short story with the 10 words you just learned ›</span></button>` : '';
+    ? `<button type="button" class="j-banner" data-act="pathChest" data-level="${state.level}" data-chapter="${ch}" data-left="0">🎁 <span><b>Chapter ${ch} stories are ready!</b> 4 stories (5, 10, 15, 20 min) with the words you just learned ›</span></button>` : '';
   const box = document.getElementById('jPath');
   box.insertAdjacentHTML('beforebegin', banner);
   box.innerHTML = `<svg class="j-line" viewBox="0 0 100 ${h}" preserveAspectRatio="none" style="height:${h}px"><path d="${dPath}"/></svg>${rows.join('')}`;
@@ -673,9 +698,9 @@ actions.pathChest = (d) => {
   if (d.left === '0') {
     (state.chapterStories ??= {})[`${d.level}-${d.chapter}`] = today();
     save();
-    return actions.chapterStory(d);
+    return renderChapterStories(Number(d.level), Number(d.chapter));
   }
-  toast(`Learn all 10 words of chapter ${d.chapter} to open its story 🎁 (${d.left} to go).`);
+  toast(`Learn all 10 words of chapter ${d.chapter} to open its 4 stories 🎁 (${d.left} to go).`);
 };
 
 function greeting() {
@@ -1159,6 +1184,7 @@ function markWords(zh) {
 // ---------- story home
 
 function renderStoryHome() {
+  stopPractice();
   screen = 'storyHome';
   reading++;
   stopVoice();
@@ -1166,9 +1192,13 @@ function renderStoryHome() {
   const hist = st.history.slice(-10).reverse();
   show(`${topBar('Story time')}
     <div class="t-hero">${face('hero')}
-      <h1>听故事 · Story time</h1>
-      <p>Listen to a story made with <b>your words</b>, answer questions like the HSK listening exam, repeat it, then tell it back in your own Chinese.</p>
+      <h1>故事 · Story time</h1>
+      <p>Read aloud with your storyteller after every chapter, or listen to a story and answer questions like the HSK exam.</p>
     </div>
+    <h2 class="t-h2">📖 Chapter stories · read aloud &amp; repeat</h2>
+    <div id="csList"><div class="t-spinner"></div></div>
+    <button type="button" class="t-secondary" data-act="csWords">⭐ My story words (${Object.keys(state.extraWords || {}).length})</button>
+    <h2 class="t-h2">🎧 Listening stories · HSK exam style</h2>
     <div class="t-card">
       <div class="t-row"><span>Your story level</span><b>Level ${st.tier} of 6</b></div>
       <div class="t-bar"><i style="width:${Math.round((st.tier / 6) * 100)}%"></i></div>
@@ -1188,6 +1218,7 @@ function renderStoryHome() {
       <button type="button" class="t-story-item" data-act="storyOpen" data-id="${esc(h.id)}">
         <b>${esc(h.title)}</b><small>${esc(h.title_en || '')}</small>
         <span>${h.chapter ? `${levelName(h.level)} · Chapter ${h.chapter} · ` : ''}Level ${h.tier} · ${h.date}${h.overall != null ? ` · <b>${h.overall}</b>` : ''}</span></button>`).join('')}</div>` : ''}`);
+  fillChapterList();
 }
 
 actions.story = () => renderStoryHome();
@@ -1500,6 +1531,467 @@ actions.storyResult = () => {
     <button type="button" class="t-secondary" data-act="home">Home</button>`);
 };
 
+// ---------------------------------------------------------------- chapter stories (read aloud + repeat)
+// After each chapter: 4 stories of 5, 10, 15 and 20 minutes, each a different real-life situation.
+// The storyteller reads a sentence aloud (loud), the learner repeats it; while they speak, the words
+// turn green (said) or red (missed). At the end the AI explains the mistakes, and the story's new
+// words are saved to "My story words".
+
+const CS_PARTS = { 1: 5, 2: 10, 3: 15, 4: 20 };
+let P = null; // the running practice session
+const csKey = (level, chapter) => `${level}-${chapter}`;
+const csInfo = (level, chapter) => ((state.cs ??= {})[csKey(level, chapter)] ??= { parts: {} });
+const partUnlocked = (info, part) => part === 1 || !!info.parts[part - 1]?.done;
+
+// Earlier words for the story: recently learned words, some older ones, and saved story words.
+function olderWords(chapterWords) {
+  const learned = Object.entries(state.words).filter(([w]) => !chapterWords.includes(w))
+    .sort((a, b) => (b[1].learned || '').localeCompare(a[1].learned || '')).map(([w]) => w);
+  const rest = learned.slice(20).sort(() => Math.random() - 0.5).slice(0, 10);
+  const extra = Object.keys(state.extraWords || {}).sort(() => Math.random() - 0.5).slice(0, 8);
+  return [...new Set([...learned.slice(0, 20), ...rest, ...extra])].slice(0, 40);
+}
+
+async function chapterWords(level, chapter) {
+  const list = await levelWords(level);
+  return list.slice((chapter - 1) * 10, chapter * 10).map((w) => w[0]);
+}
+
+// Chapters of a level whose 10 words are all learned.
+async function finishedChapters(level) {
+  const list = await levelWords(level);
+  const out = [];
+  for (let c = 0; c * 10 < list.length; c++) {
+    const words = list.slice(c * 10, c * 10 + 10);
+    if (words.every((w) => state.words[w[0]])) out.push(c + 1); else break;
+  }
+  return out;
+}
+
+// ---------- the 4 stories of one chapter
+
+async function renderChapterStories(level, chapter) {
+  stopPractice();
+  stopVoice();
+  screen = 'csChapter';
+  const info = csInfo(level, chapter);
+  const words = await chapterWords(level, chapter).catch(() => []);
+  const card = (p, st) => {
+    const done = info.parts[p]?.done;
+    const open = partUnlocked(info, p);
+    const prog = state.csProgress?.[st?.id];
+    const sub = done ? `✓ Done · ${info.parts[p].best}` : prog ? `Continue · sentence ${prog.i + 1} of ${st.sentences}` : open ? (st?.ready ? 'Ready ▶' : st?.writing ? 'Being written…' : 'Start ▶') : `🔒 Finish story ${p - 1} first`;
+    return `<button type="button" class="cs-part${done ? ' done' : ''}${open ? '' : ' lock'}" data-act="csOpen" data-level="${level}" data-chapter="${chapter}" data-part="${p}">
+      <em>${CS_PARTS[p]}<small>min</small></em>
+      <div><b>Story ${p}${st?.title ? ` · ${esc(st.title)}` : ''}</b><small>${st?.title_en ? esc(st.title_en) : `${CS_PARTS[p]}-minute story, read aloud and repeat`}</small><span>${sub}</span></div></button>`;
+  };
+  const html = (status) => `${topBar(`${levelName(level)} · Chapter ${chapter}`, 'story')}
+    <div class="t-hero">${sface('hero')}
+      <h1>章节故事 · Chapter stories</h1>
+      <p>I read each sentence aloud, you repeat it. Words turn <b class="cs-g">green</b> when you say them right and <b class="cs-r">red</b> when they are missed.</p>
+      ${words.length ? `<p class="t-tagline">${esc(words.join('、'))}</p>` : ''}
+    </div>
+    <div class="cs-parts">${[1, 2, 3, 4].map((p) => card(p, status?.[p - 1])).join('')}</div>`;
+  show(html(null));
+  try {
+    const { parts } = await api(`chapter-status?level=${level}&chapter=${chapter}`);
+    if (screen === 'csChapter') show(html(parts));
+  } catch { /* offline: cards without titles */ }
+}
+
+actions.csChapter = (d) => renderChapterStories(Number(d.level), Number(d.chapter));
+actions.csOpen = (d) => {
+  const level = Number(d.level); const chapter = Number(d.chapter); const part = Number(d.part);
+  if (!partUnlocked(csInfo(level, chapter), part)) return toast(`Finish story ${part - 1} first. The stories get longer one by one.`);
+  openChapterStory(level, chapter, part);
+};
+
+async function openChapterStory(level, chapter, part) {
+  screen = 'csLoad';
+  show(`${topBar('Chapter story', 'story')}
+    <div class="t-preparing">${sface('big')}<p class="t-muted"><span>Your storyteller is writing a ${CS_PARTS[part]}-minute story for you…</span><br>Long stories take 1–3 minutes the first time. <span id="tPrepSecs"></span></p><div class="t-spinner"></div></div>`);
+  const started = Date.now();
+  const timer = setInterval(() => {
+    const el = document.getElementById('tPrepSecs');
+    if (!el) return clearInterval(timer);
+    el.textContent = `(${Math.round((Date.now() - started) / 1000)} s)`;
+  }, 1000);
+  try {
+    const words = await chapterWords(level, chapter);
+    const story = await api('chapter-story', { level, chapter, part, older: olderWords(words) }).finally(() => clearInterval(timer));
+    if (screen !== 'csLoad') return;
+    // Write the next, longer story in the background so it is ready when this one is finished.
+    if (part < 4) api('chapter-prepare', { level, chapter, part: part + 1, older: olderWords(words) }).catch(() => {});
+    renderCsIntro(story);
+  } catch (err) {
+    clearInterval(timer);
+    if (screen === 'csLoad') show(`${topBar('Chapter story', 'story')}<div class="t-card">Sorry, the story could not be prepared: ${esc(err.message)}</div><button type="button" class="t-primary" data-act="csOpen" data-level="${level}" data-chapter="${chapter}" data-part="${part}">Try again</button>`);
+  }
+}
+
+function renderCsIntro(story) {
+  screen = 'csIntro';
+  P = null;
+  const prog = state.csProgress?.[story.id];
+  CS = story;
+  preloadStory(story.sentences[prog?.i || 0]?.zh);
+  show(`${topBar(`Story ${story.part} · ${story.minutes} min`, 'csBack')}
+    <div class="t-hero">${sface('hero')}
+      <h1>${esc(story.title)}</h1>
+      <p>${esc(story.title_en)}</p>
+      <p class="t-tagline">${levelName(story.level)} · Chapter ${story.chapter} · ${story.sentences.length} sentences</p>
+    </div>
+    <div class="t-card"><b class="t-gold">How it works</b>
+      <p>1. I read a sentence aloud. 2. You repeat it right away, loud and clear. 3. The next sentence starts by itself.</p>
+      <p class="t-note">Hands-free: just listen and speak. Use ⏸ to take a break; your place is saved.</p></div>
+    ${story.new_words.length ? `<div class="t-card"><b class="t-gold">${story.new_words.length} new words in this story</b><p class="t-note">${esc(story.new_words.map((w) => w.word).join('、'))}</p></div>` : ''}
+    <button type="button" class="t-primary" data-act="csStart">▶ ${prog ? `Continue from sentence ${prog.i + 1}` : 'Start the story'}</button>
+    ${prog ? '<button type="button" class="t-secondary" data-act="csRestart">Start again from the beginning</button>' : ''}`);
+}
+
+let CS = null; // the open chapter story
+actions.csBack = () => renderChapterStories(CS.level, CS.chapter);
+actions.csStart = () => startPractice(CS);
+actions.csRestart = () => { delete state.csProgress?.[CS.id]; save(); startPractice(CS); };
+
+// ---------- practice: storyteller reads, learner repeats, live green / red marks
+
+function startPractice(story) {
+  B.gesture();
+  audioUnlock();
+  const prog = state.csProgress?.[story.id];
+  P = { story, i: Math.min(prog?.i || 0, story.sentences.length - 1), results: prog?.results || {}, running: false, segs: new Map(), turn: null, tick: 0, started: Date.now() };
+  screen = 'csPlay';
+  renderPractice();
+  resumePractice();
+}
+
+function renderPractice() {
+  const n = P.story.sentences.length;
+  show(`<div class="cs-head">${topBar(`Sentence <span id="csPos">${P.i + 1}</span> of ${n}`, 'csLeave')}<div class="t-progress"><i id="csBar" style="width:${Math.round((P.i / n) * 100)}%"></i></div></div>
+    <div class="t-situation t-sit-stage">${sface('stage')}</div>
+    <div class="t-coachline" id="tCoach">🔊 Listen…</div>
+    <div class="t-card t-sentence cs-sentence">
+      <div class="t-zh" id="csZh"></div><div class="t-py" id="csPy"></div><div class="t-en" id="csEn"></div>
+    </div>
+    <div class="t-heard" id="csHeard" hidden></div>
+    <div class="cs-bar">
+      <button type="button" class="t-chip" data-act="csAgain">🔁 Again</button>
+      <button type="button" class="cs-pause" id="csPause" data-act="csPause">⏸ Pause</button>
+      <button type="button" class="t-chip" data-act="csNext">Next ⏭</button>
+    </div>
+    <button type="button" class="t-secondary cs-finish" data-act="csFinish">Finish here and see my corrections ›</button>`);
+  showSentence();
+}
+
+function showSentence() {
+  const x = P.story.sentences[P.i];
+  const n = P.story.sentences.length;
+  document.getElementById('csPos').textContent = P.i + 1;
+  document.getElementById('csBar').style.width = `${Math.round((P.i / n) * 100)}%`;
+  document.getElementById('csZh').innerHTML = liveMarked(x.zh, '');
+  document.getElementById('csPy').textContent = x.pinyin;
+  document.getElementById('csEn').textContent = x.en;
+  const heard = document.getElementById('csHeard');
+  heard.hidden = true;
+  heard.textContent = '';
+}
+
+// Recognition writes numbers as digits ("50"), the story as characters ("五十"): convert the digits,
+// read either as a number (五十) or digit by digit (二零二六, for years), whichever the sentence uses.
+const ZH_DIGITS = '零一二三四五六七八九';
+function zhNumber(n) {
+  if (n === 0) return '零';
+  const units = ['', '十', '百', '千'];
+  let out = '';
+  let zero = false;
+  [...String(n)].forEach((d, i, all) => {
+    const u = all.length - 1 - i;
+    if (d === '0') { zero = out !== ''; return; }
+    if (zero) { out += '零'; zero = false; }
+    out += (d === '1' && u === 1 && i === 0 ? '' : ZH_DIGITS[d]) + units[u];
+  });
+  return out;
+}
+function digitsToZh(said, target) {
+  return said.replace(/\d+/g, (m) => {
+    const spelled = [...m].map((d) => ZH_DIGITS[d]).join('');
+    if (m.length > 4 || target.includes(spelled)) return spelled;
+    const num = zhNumber(Number(m));
+    return target.includes(num) || !target.includes(num.replace(/^二/, '两')) ? num : num.replace(/^二/, '两');
+  });
+}
+const compareSaid = (target, said) => compare(target, digitsToZh(said, target));
+
+// The sentence with what is said so far: green = said, red = skipped / wrong (only up to the place
+// the learner has reached), grey = not reached yet.
+function liveMarked(target, said) {
+  const { hit } = compareSaid(target, said);
+  const last = hit.lastIndexOf(true);
+  let k = 0;
+  return [...target].map((c) => {
+    if (!/[\p{L}\p{N}]/u.test(c)) return esc(c);
+    const j = k++;
+    return `<span class="${hit[j] ? 'ok' : j < last ? 'miss' : 'todo'}">${esc(c)}</span>`;
+  }).join('');
+}
+
+const coachP = (text, cls = '') => { const el = document.getElementById('tCoach'); if (el) { el.textContent = text; el.className = `t-coachline ${cls}`; } };
+
+async function resumePractice() {
+  if (!P || P.running) return;
+  if (!B.connected()) return toast('Not connected to the server yet. Please wait a moment.');
+  P.running = true;
+  P.segs.clear();
+  document.getElementById('csPause').textContent = '⏸ Pause';
+  try {
+    await B.startRec((P.story.words || []).slice(0, 10));
+  } catch (err) {
+    P.running = false;
+    toast(`Microphone: ${err.message}`);
+    return;
+  }
+  clearInterval(P.tick);
+  P.tick = setInterval(checkTurn, 250);
+  readSentence();
+}
+
+function pausePractice(msg = '⏸ Paused. Tap ▶ to continue.') {
+  if (!P) return;
+  P.running = false;
+  P.turn = null;
+  P.reading = (P.reading || 0) + 1;
+  clearInterval(P.tick);
+  stopVoice();
+  B.stopRec();
+  coachP(msg, 'again');
+  const b = document.getElementById('csPause');
+  if (b) b.textContent = '▶ Continue';
+  saveProgress();
+}
+
+// Leaving the practice (back button, other screen, other mode): stop the mic and the voice.
+function stopPractice() {
+  if (!P) return;
+  if (P.running) pausePractice();
+  P = null;
+}
+
+function readSentence() {
+  if (!P?.running) return;
+  const x = P.story.sentences[P.i];
+  const token = P.reading = (P.reading || 0) + 1;
+  P.turn = null;
+  B.muteRec(true); // the mic must not hear the storyteller
+  showSentence();
+  coachP('🔊 Listen…');
+  preloadStory(P.story.sentences[P.i + 1]?.zh, P.story.sentences[P.i + 2]?.zh);
+  say(x.zh, false, (error) => {
+    if (!P || token !== P.reading) return;
+    if (error === 'not-allowed' || error === 'audio-busy' || error === 'synthesis-failed') return pausePractice('The phone paused the voice. Tap ▶ to continue.');
+    // A short gap so the end of her voice is not picked up, then the learner's turn.
+    setTimeout(() => {
+      if (!P || token !== P.reading || !P.running) return;
+      B.muteRec(false);
+      P.turn = { i: P.i, start: Date.now(), before: new Set(P.segs.keys()), said: '', changed: 0 };
+      coachP('🎙️ Your turn: repeat it, loud and clear!', 'turn');
+    }, 250);
+  }, 'story');
+}
+
+const turnText = () => [...P.segs.entries()].filter(([id]) => !P.turn.before.has(id)).map(([, s]) => s.src).join('');
+
+function practiceMessage(msg) {
+  if (msg.type === 'seg') {
+    P.segs.set(msg.id, { src: msg.src.replace(/^\(demo\)\s*/, ''), final: msg.srcFinal });
+    if (!P.turn) return;
+    const said = turnText();
+    if (said !== P.turn.said) {
+      P.turn.said = said;
+      P.turn.changed = Date.now();
+      const x = P.story.sentences[P.turn.i];
+      document.getElementById('csZh').innerHTML = liveMarked(x.zh, said);
+      const heard = document.getElementById('csHeard');
+      heard.hidden = !said;
+      heard.innerHTML = `<span class="t-muted">You:</span> ${esc(said)}`;
+    }
+  } else if (msg.type === 'error') {
+    toast(msg.message);
+  }
+}
+
+// Decides when the learner has finished repeating the sentence.
+function checkTurn() {
+  const t = P?.turn;
+  if (!t) return;
+  const x = P.story.sentences[t.i];
+  const now = Date.now();
+  const len = norm(x.zh).length;
+  const fresh = [...P.segs.entries()].filter(([id]) => !t.before.has(id)).map(([, s]) => s);
+  const allFinal = fresh.length && fresh.every((s) => s.final);
+  if (t.said) {
+    // Recognition sends a long sentence in pieces (often split at a comma, 2-3 s apart): until the
+    // end of the sentence has been heard, wait longer before deciding the learner has stopped.
+    const { hit } = compareSaid(x.zh, t.said);
+    const reachedEnd = hit.slice(-2).some(Boolean);
+    const quiet = now - t.changed;
+    if ((reachedEnd && (allFinal ? quiet > 300 : quiet > 1500)) || quiet > 4000 || now - t.start > 10000 + len * 700) endTurn();
+  } else if (now - t.start > 6000 + len * 350) {
+    pausePractice('I didn\'t hear you. Tap ▶ to continue (speak loud and close to the phone).');
+  }
+}
+
+function endTurn() {
+  const t = P.turn;
+  P.turn = null;
+  B.muteRec(true);
+  const x = P.story.sentences[t.i];
+  const { score } = compareSaid(x.zh, t.said);
+  const old = P.results[t.i];
+  if (!old || score >= old.score) P.results[t.i] = { score, said: t.said.slice(0, 120) };
+  activity('sentences');
+  mood(score >= 80 ? 'great' : 'again');
+  coachP(score >= 90 ? '✓ 很好！' : score >= 70 ? '✓ Good' : 'Red = missed. Keep going!', score >= 70 ? 'good' : 'again');
+  const token = P.reading;
+  setTimeout(() => {
+    if (!P || token !== P.reading || !P.running) return;
+    P.i++;
+    saveProgress();
+    if (P.i >= P.story.sentences.length) return finishPractice();
+    readSentence();
+  }, score >= 70 ? 700 : 1400);
+}
+
+function saveProgress() {
+  if (!P) return;
+  state.csProgress ??= {};
+  if (P.i >= P.story.sentences.length) delete state.csProgress[P.story.id];
+  else state.csProgress[P.story.id] = { i: P.i, results: P.results };
+  save();
+}
+
+actions.csPause = () => {
+  if (!P) return;
+  B.gesture();
+  audioUnlock();
+  if (P.running) pausePractice(); else resumePractice();
+};
+actions.csAgain = () => {
+  if (!P) return;
+  B.gesture();
+  if (!P.running) return resumePractice();
+  readSentence();
+};
+actions.csNext = () => {
+  if (!P) return;
+  B.gesture();
+  P.i = Math.min(P.i + 1, P.story.sentences.length);
+  saveProgress();
+  if (P.i >= P.story.sentences.length) return finishPractice();
+  if (P.running) readSentence(); else { showSentence(); resumePractice(); }
+};
+actions.csLeave = () => { const story = P?.story || CS; stopPractice(); renderCsIntro(story); };
+actions.csFinish = () => finishPractice();
+
+// ---------- the end: results, AI corrections, new words saved
+
+async function finishPractice() {
+  if (!P) return;
+  const story = P.story;
+  const done = P.i >= story.sentences.length;
+  const results = Object.entries(P.results).map(([i, r]) => ({ i: Number(i), ...r })).sort((a, b) => a.i - b.i);
+  const minutes = Math.max(1, Math.round((Date.now() - P.started) / 60000));
+  if (P.running) pausePractice();
+  P = null;
+  screen = 'csResult';
+  const avg = results.length ? Math.round(results.reduce((n, r) => n + r.score, 0) / results.length) : 0;
+  // New words of the story go to "My story words" (also used in later stories).
+  state.extraWords ??= {};
+  let added = 0;
+  for (const w of story.new_words) {
+    if (state.words[w.word] || state.extraWords[w.word]) continue;
+    state.extraWords[w.word] = { pinyin: w.pinyin, meaning: w.meaning, from: story.title, added: today() };
+    added++;
+  }
+  const info = csInfo(story.level, story.chapter);
+  const part = info.parts[story.part] ??= {};
+  if (done) { part.done = true; part.date = today(); }
+  if (results.length) part.best = Math.max(part.best || 0, avg);
+  save();
+  mood(avg >= 80 ? 'great' : 'again');
+  const nextPart = story.part < 4 && done ? story.part + 1 : 0;
+  show(`${topBar('Story results', 'csBack')}
+    <div class="t-hero">${sface('hero')}<h1>${results.length ? avg : '–'}</h1><p>${esc(story.title)}${done ? ' · finished 🎉' : ''}</p></div>
+    <div class="t-stats">
+      <div><b>${results.length}</b><small>sentences said</small></div>
+      <div><b>${results.filter((r) => r.score >= 80).length}</b><small>said well</small></div>
+      <div><b>${added}</b><small>new words saved</small></div>
+    </div>
+    <div id="csCorr"><div class="t-card t-muted">${results.length ? 'Your storyteller is checking your mistakes…' : 'No sentences were repeated this time.'}</div></div>
+    ${story.new_words.length ? `<h2 class="t-h2">New words (saved to My story words)</h2><div class="t-chunks">${story.new_words.map((w) => `
+      <button type="button" class="t-chunk" data-act="play" data-who="story" data-text="${esc(w.word)}"><b>${esc(w.word)}</b><span class="t-py">${esc(w.pinyin)}</span><small>${esc(w.meaning)}</small></button>`).join('')}</div>` : ''}
+    ${nextPart ? `<button type="button" class="t-primary" data-act="csOpen" data-level="${story.level}" data-chapter="${story.chapter}" data-part="${nextPart}">▶ Next story · ${CS_PARTS[nextPart]} minutes</button>` : ''}
+    ${!done ? `<button type="button" class="t-primary" data-act="csStart">▶ Continue the story</button>` : ''}
+    <button type="button" class="t-secondary" data-act="csBack">Back to the chapter's stories</button>
+    <p class="t-note cs-time">Practice time: about ${minutes} min.</p>`);
+  CS = story;
+  if (!results.length) return;
+  const box = () => document.getElementById('csCorr');
+  try {
+    const r = await api('chapter-correct', { id: story.id, results });
+    if (screen !== 'csResult' || !box()) return;
+    const tips = new Map(r.items.map((x) => [x.i, x]));
+    const weak = results.filter((x) => x.score < 85).sort((a, b) => a.i - b.i).slice(0, 30);
+    box().innerHTML = `${r.summary ? `<div class="t-card t-coach">${sface('small')}<p>${esc(r.summary)}</p></div>` : ''}
+      ${weak.length ? `<h2 class="t-h2">Sentences to practise (${weak.length})</h2>${weak.map((w) => {
+        const x = story.sentences[w.i];
+        const tip = tips.get(w.i);
+        return `<div class="t-card cs-fix"><div class="t-zh">${markedSentence(x.zh, compareSaid(x.zh, w.said).hit)}</div><div class="t-py">${esc(x.pinyin)}</div>
+          <p class="t-note"><b>You said:</b> ${esc(w.said || '(nothing)')} · <b>${w.score}</b></p>
+          ${tip ? `<p><b>${esc(tip.problem)}</b> ${esc(tip.tip)}</p>` : ''}
+          <div class="t-btns"><button type="button" class="t-chip" data-act="play" data-who="story" data-text="${esc(x.zh)}">🔊 Listen</button><button type="button" class="t-chip" data-act="play" data-who="story" data-slow="1" data-text="${esc(x.zh)}">🐢 Slow</button></div></div>`;
+      }).join('')}` : '<div class="t-card">Every sentence was said well. Excellent! 🎉</div>'}`;
+  } catch (err) {
+    if (box()) box().innerHTML = `<div class="t-card">Could not get the corrections: ${esc(err.message)}</div>`;
+  }
+}
+
+// ---------- My story words (new words saved from the stories)
+
+function renderStoryWords() {
+  stopVoice();
+  screen = 'csWords';
+  const list = Object.entries(state.extraWords || {}).sort((a, b) => (b[1].added || '').localeCompare(a[1].added || ''));
+  show(`${topBar(`My story words (${list.length})`, 'story')}
+    <p class="t-note">New words from your chapter stories. They also come back in your next stories. Tap to listen.</p>
+    ${list.length ? `<div class="t-chunks">${list.map(([w, x]) => `
+      <button type="button" class="t-chunk" data-act="play" data-who="story" data-text="${esc(w)}"><b>${esc(w)}</b><span class="t-py">${esc(x.pinyin)}</span><small>${esc(x.meaning)}</small><small class="cs-from">${esc(x.from || '')}</small></button>`).join('')}</div>`
+    : '<div class="t-card t-muted">No words yet. Finish a chapter story and its new words are saved here.</div>'}`);
+}
+actions.csWords = () => renderStoryWords();
+
+// Chapter stories on the Story home screen: one row per finished chapter of the current level.
+async function fillChapterList() {
+  const el = document.getElementById('csList');
+  if (!el) return;
+  const chapters = await finishedChapters(state.level).catch(() => []);
+  if (!document.getElementById('csList')) return;
+  if (!chapters.length) {
+    el.innerHTML = '<div class="t-card t-muted">Finish the 10 words of a chapter on your path to open its 4 stories.</div>';
+    return;
+  }
+  el.innerHTML = `<div class="t-story-list">${chapters.slice().reverse().map((c) => {
+    const info = csInfo(state.level, c);
+    const n = [1, 2, 3, 4].filter((p) => info.parts[p]?.done).length;
+    return `<button type="button" class="t-story-item" data-act="csChapter" data-level="${state.level}" data-chapter="${c}">
+      <b>${levelName(state.level)} · Chapter ${c}</b><small>4 stories · 5, 10, 15, 20 min</small><span>${n === 4 ? '✓ All 4 done' : `${n} of 4 done`}</span></button>`;
+  }).join('')}</div>`;
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' && P?.running) pausePractice();
+});
+
 // ---------------------------------------------------------------- mode switch (Translate / Tutor)
 
 let started = false;
@@ -1520,7 +2012,7 @@ function setMode(mode) {
   document.body.classList.toggle('mode-translate', mode === 'translate');
   if (mode !== 'translate') B.stopTranslator();
   if (mode === 'tutor') enterTutor();
-  else { stopVoice(); if (rec) stopHold(); }
+  else { stopPractice(); stopVoice(); if (rec) stopHold(); }
 }
 
 // Start screen icons, the translator's home button and the tutor's home button (all carry data-mode).

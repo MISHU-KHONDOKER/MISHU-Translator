@@ -798,3 +798,29 @@ body.mode-tutor:has(.tutor.t-paper)::before { content: ""; position: fixed; left
   body { max-width: 560px; margin: 0 auto; border-left: 1px solid #ffffff10; border-right: 1px solid #ffffff10; }
   html { background: #090c10; }
 }
+
+/* ---------- chapter stories (read aloud + repeat) */
+.s-face img.t-base { object-position: center 18%; }
+.cs-g { color: var(--ok); }
+.cs-r { color: var(--bad); }
+.cs-parts { display: grid; gap: 10px; }
+.cs-part { display: flex; align-items: center; gap: 14px; text-align: left; border: 0; background: var(--panel); color: var(--text); border-radius: 16px; padding: 12px 14px; }
+.cs-part em { flex: none; width: 56px; height: 56px; border-radius: 50%; display: grid; place-content: center; text-align: center; font-style: normal; font-size: 20px; font-weight: 700; line-height: 1; background: linear-gradient(135deg, #c0392b, #e3b341); color: #fff; }
+.cs-part em small { font-size: 11px; font-weight: 500; opacity: .9; }
+.cs-part div { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.cs-part b { font-size: 16px; font-weight: 600; }
+.cs-part small { color: var(--muted); font-size: 13px; }
+.cs-part span { color: var(--gold); font-size: 13px; }
+.cs-part.done em { background: var(--ok); }
+.cs-part.done span { color: var(--ok); }
+.cs-part.lock { opacity: .55; }
+.cs-part.lock em { background: var(--panel-2); color: var(--muted); }
+.cs-sentence .t-zh { font-size: 26px; line-height: 1.5; }
+.t-zh .todo { color: var(--muted); }
+.cs-bar { display: grid; grid-template-columns: 1fr 1.4fr 1fr; gap: 8px; align-items: center; }
+.cs-bar .t-chip { justify-content: center; padding: 12px 6px; }
+.cs-pause { border: 0; border-radius: 99px; padding: 14px 10px; font-size: 17px; font-weight: 600; background: var(--accent); color: #fff; }
+.cs-finish { margin-top: 4px; }
+.cs-fix .t-zh { font-size: 20px; }
+.cs-from { font-size: 11px !important; opacity: .7; }
+.cs-time { text-align: center; }

@@ -380,6 +380,237 @@ function storyRequest(b) {
   return { level, tier, words: words.length ? words : HSK[level].slice(0, 15).map((w) => w[0]) };
 }
 
+// ---------------------------------------------------------------- chapter stories (read aloud + repeat)
+
+// After each chapter the learner gets 4 stories of growing length (about 5, 10, 15 and 20 minutes
+// read aloud). Each story is a different real-life situation, uses the chapter's 10 words plus words
+// from earlier chapters, and may bring in new words (saved on the phone for review).
+// A story is written as an outline first, then its scenes (about 2.5 minutes each) in parallel:
+// the model reliably writes about 700 characters per request, so 5 minutes = 2 scenes.
+export const CHAPTER_PARTS = { 1: 5, 2: 10, 3: 15, 4: 20 }; // part -> minutes
+const SCENE_CHARS = 650; // about 2.5 minutes read aloud
+const CHAPTER_VERSION = 1;
+
+// Real-life situations, roughly from everyday basics to more demanding ones. Each learner gets every
+// situation once (in this order) before any is used again.
+const SCENARIOS = [
+  'ordering food and paying at a small restaurant', 'buying fruit and bargaining at a market',
+  'taking a taxi / DiDi and giving directions', 'checking into a hotel and solving a room problem',
+  'first day at a new job, meeting colleagues', 'renting a flat and talking with the landlord',
+  'seeing a doctor at a hospital: registration, symptoms, medicine', 'buying a high-speed rail ticket and a delayed train',
+  'a delivery (外卖 / 快递) that went to the wrong place', 'making friends with a neighbour',
+  'opening a bank account and using Alipay / WeChat Pay', 'shopping for clothes and returning an item',
+  'asking for directions and getting lost in a big city', 'a weekend trip with friends: planning and a surprise',
+  'a birthday dinner with a Chinese family', 'the Spring Festival at a friend\'s hometown',
+  'a team meeting where a plan changes', 'calling customer service about a broken phone',
+  'joining a gym and talking with a coach', 'a job interview',
+  'a misunderstanding with a colleague and making up', 'visiting a pharmacy late at night',
+  'the post office and sending a parcel abroad', 'a phone call with a client about a delay',
+  'getting a haircut and explaining the style', 'a rainy day, a lost umbrella and a kind stranger',
+  'moving house with a moving company', 'a school parents\' meeting',
+  'booking a flight and a problem at the airport', 'a business dinner and toasting customs',
+  'helping an old man on the bus', 'a cooking class: making dumplings',
+  'a visa / police registration office visit', 'buying a second-hand bicycle online',
+  'a wedding of a Chinese colleague', 'the dentist',
+  'negotiating a price with a supplier', 'a power cut in the apartment building',
+  'a hiking trip and a small accident', 'a karaoke (KTV) night with colleagues',
+  'learning to drive at a driving school', 'a library and an exam week',
+  'presenting a project to the boss', 'a cat or dog that went missing',
+  'a tea house and learning about tea', 'a car breakdown on the highway',
+  'a volunteer day in the community', 'a doctor\'s check-up for a parent',
+  'a startup idea discussed with a friend', 'a museum visit and Chinese history',
+  'a noisy neighbour and solving it politely', 'a farewell party for a colleague who leaves',
+  'a flight cancellation and a night in a new city', 'a parent-teacher talk about a child\'s grades',
+  'a phone scam that almost happened', 'buying a gift and Chinese gift customs',
+  'a long-distance video call with family', 'a promotion and new responsibilities',
+  'a festival (中秋 / 端午) with neighbours', 'a summer job in a coffee shop',
+];
+
+const chapterFile = (key, level, chapter, part) => path.join(storyDir(key), `ch-${level}-${chapter}-${part}.json`);
+const scenarioFile = (key) => path.join(storyDir(key), 'scenarios.json');
+
+// The situation for one story: fixed once chosen, the next unused one otherwise.
+function scenarioFor(key, level, chapter, part) {
+  let map = {};
+  try { map = JSON.parse(fs.readFileSync(scenarioFile(key), 'utf8')); } catch { /* first story */ }
+  const id = `${level}-${chapter}-${part}`;
+  if (map[id] == null) {
+    const used = Object.values(map);
+    const round = Math.floor(used.length / SCENARIOS.length);
+    const free = SCENARIOS.map((_, i) => i).filter((i) => used.filter((u) => u === i).length <= round);
+    map[id] = free[0] ?? 0;
+    fs.mkdirSync(storyDir(key), { recursive: true });
+    fs.writeFileSync(scenarioFile(key), JSON.stringify(map));
+  }
+  return SCENARIOS[map[id]];
+}
+
+const OUTLINE_PROMPT = ({ level, minutes, scenes, scenario, words, older }) => `You are a top Mandarin teacher and a gifted storyteller from Beijing.
+Plan a story for an adult foreigner who lives and works in mainland China and learns New HSK ${LEVEL_NAMES[level]}.
+The story is read aloud by a storyteller sentence by sentence and the learner repeats every sentence, to become a fluent speaker.
+
+Situation: ${scenario}. Make it real, useful daily Chinese for this situation, with natural dialogue, small problems,
+feelings, a surprise and a clear ending. Length: about ${minutes} minutes read aloud, in ${scenes} scenes of about 2.5 minutes.
+Words the learner MUST meet (this chapter): ${words.join('、')}
+Earlier words to reuse where natural: ${older.join('、') || '(none yet)'}
+
+Return ONLY one JSON object, no markdown:
+{ "title": "Chinese title", "title_en": "English title",
+  "characters": "main characters with Chinese names, 1 short line each, in English",
+  "scenes": [ { "summary": "what happens in this scene, 2-3 sentences in English", "words": ["chapter words used in this scene"] } ] }
+Rules: exactly ${scenes} scenes. Spread the chapter words over the scenes (2-5 per scene); every chapter word appears in at least one scene.
+Valid JSON only: no double quote characters inside text values.`;
+
+const SCENE_PROMPT = ({ level, outline, k, words, older, newWords }) => `You are a top Mandarin teacher and a gifted storyteller from Beijing.
+Write scene ${k + 1} of ${outline.scenes.length} of the story 「${outline.title}」 for a learner of New HSK ${LEVEL_NAMES[level]}.
+The storyteller reads it aloud sentence by sentence and the learner repeats every sentence aloud.
+
+Characters: ${outline.characters}
+Whole story plan: ${outline.scenes.map((s, i) => `Scene ${i + 1}: ${s.summary}`).join(' ')}
+Write ONLY scene ${k + 1}: ${outline.scenes[k].summary}
+${k > 0 ? 'Continue naturally from the previous scene (do not repeat it, no new title).' : 'Start the story.'}${k === outline.scenes.length - 1 ? ' End the story clearly.' : ''}
+
+Length: ${SCENE_CHARS + 150}-${SCENE_CHARS + 300} Chinese characters, in 35-45 sentences. This length is important: do not write less.
+REQUIRED: use EVERY one of these chapter words at least once, exactly as written (check before you answer): ${words.join('、')}
+Reuse some earlier words where natural: ${older.slice(0, 20).join('、') || '(none)'}
+Mostly vocabulary at ${LEVEL_NAMES[level]} or below. Use ${newWords} useful new words above that level that a person in this situation needs.
+Natural spoken Mandarin as people really talk in China: narration plus many dialogue lines.
+Each sentence 6-28 characters, easy to repeat in one breath.
+
+Return ONLY one JSON object, no markdown:
+{ "sentences": [ { "zh": "...", "pinyin": "pinyin with tone marks, words separated by spaces", "en": "natural English" } ],
+  "new_words": [ { "word": "...", "pinyin": "...", "meaning": "short English" } ] }
+"new_words" lists only words above ${LEVEL_NAMES[level]} that you used. Every pinyin must match its Chinese.
+Valid JSON only: never put a double quote character (") inside any text value; use 「」 in Chinese for quotes.`;
+
+const chapterBuilding = new Map();
+
+async function writeChapterStory({ level, chapter, part, older }, key) {
+  const started = Date.now();
+  const minutes = CHAPTER_PARTS[part];
+  const scenes = part * 2;
+  const words = HSK[level].slice((chapter - 1) * 10, chapter * 10).map((w) => w[0]);
+  const scenario = scenarioFor(key, level, chapter, part);
+  let outline;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const { json, usage } = await chatJson(OUTLINE_PROMPT({ level, minutes, scenes, scenario, words, older }), 0.9, 'Plan the story now.', 3000);
+      addChatUsage(key, 'stories', usage);
+      const list = (json.scenes || []).filter((s) => s && typeof s.summary === 'string').slice(0, scenes);
+      if (list.length < scenes) throw new Error(`outline has ${list.length} scenes`);
+      outline = { title: String(json.title || '故事').trim(), title_en: String(json.title_en || '').trim(), characters: String(json.characters || '').trim(), scenes: list };
+      break;
+    } catch (err) {
+      if (attempt >= 3) throw err;
+      console.log(`  tutor: chapter story outline attempt ${attempt} failed (${err.message})`);
+    }
+  }
+  // Every scene gets the chapter words its outline gave it (all of them if the outline forgot).
+  const sceneWords = outline.scenes.map((s) => {
+    const w = (Array.isArray(s.words) ? s.words : []).map(String).filter((x) => words.includes(x));
+    return w.length ? w : words;
+  });
+  const missing = words.filter((w) => !sceneWords.flat().includes(w));
+  if (missing.length) sceneWords[0] = [...sceneWords[0], ...missing];
+  const writeScene = async (k) => {
+    let note = ''; // what the previous attempt got wrong, told to the next attempt
+    for (let attempt = 1; ; attempt++) {
+      try {
+        const { json, usage } = await chatJson(SCENE_PROMPT({ level, outline, k, words: sceneWords[k], older, newWords: 3 }), 0.8, `Write the scene now.${note}`, 8000);
+        addChatUsage(key, 'stories', usage);
+        const str = (v) => (typeof v === 'string' ? v.trim() : '');
+        const sentences = (json.sentences || []).filter((x) => x && str(x.zh)).map((x) => ({ zh: str(x.zh), pinyin: str(x.pinyin), en: str(x.en) }));
+        const chars = sentences.reduce((n, x) => n + x.zh.length, 0);
+        const skipped = sceneWords[k].filter((w) => !sentences.some((x) => x.zh.includes(w)));
+        note = [chars < SCENE_CHARS * 0.75 ? ` Your last version was too short (${chars} characters): write at least ${SCENE_CHARS + 150}.` : '',
+          skipped.length ? ` Your last version forgot these required words: ${skipped.join('、')}. Use each of them.` : ''].join('');
+        if (chars < SCENE_CHARS * 0.75 && attempt < 3) throw new Error(`scene too short (${chars} characters)`);
+        if (skipped.length && attempt < 3) throw new Error(`scene skipped chapter words ${skipped.join(' ')}`);
+        const newWords = (json.new_words || []).filter((w) => w && str(w.word)).map((w) => ({ word: str(w.word), pinyin: str(w.pinyin), meaning: str(w.meaning) }));
+        return { sentences, newWords };
+      } catch (err) {
+        if (attempt >= 3) throw err;
+        console.log(`  tutor: chapter story scene ${k + 1} attempt ${attempt} failed (${err.message})`);
+      }
+    }
+  };
+  const parts = await Promise.all(outline.scenes.map((_, k) => writeScene(k)));
+  const sentences = [];
+  parts.forEach((p, k) => p.sentences.forEach((x) => sentences.push({ ...x, scene: k })));
+  const seen = new Set();
+  const new_words = parts.flatMap((p) => p.newWords).filter((w) => !seen.has(w.word) && seen.add(w.word)).slice(0, 30);
+  const story = {
+    id: `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+    kind: 'chapter', level, chapter, part, minutes, scenario, words, older,
+    title: outline.title, title_en: outline.title_en, sentences, new_words,
+    created: new Date().toISOString(), v: CHAPTER_VERSION,
+  };
+  const chars = sentences.reduce((n, x) => n + x.zh.length, 0);
+  console.log(`  tutor: chapter story ready (${LEVEL_NAMES[level]} ch ${chapter} part ${part}, ${sentences.length} sentences, ${chars} characters, ${Math.round((Date.now() - started) / 1000)} s)`);
+  return story;
+}
+
+// Returns the learner's story for this chapter part, writing it first if needed (one job at a time
+// per story, so a background "prepare" and the learner opening it never pay twice).
+export async function chapterStory(req, key) {
+  const file = chapterFile(key, req.level, req.chapter, req.part);
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* not written yet */ }
+  const id = `${hashKey(key)}|${req.level}-${req.chapter}-${req.part}`;
+  if (!chapterBuilding.has(id)) {
+    const job = writeChapterStory(req, key).then((story) => {
+      fs.mkdirSync(storyDir(key), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify(story));
+      fs.writeFileSync(path.join(storyDir(key), `${story.id}.json`), JSON.stringify(story));
+      return story;
+    }).finally(() => chapterBuilding.delete(id));
+    chapterBuilding.set(id, job);
+  }
+  return chapterBuilding.get(id);
+}
+
+export function chapterStatus(key, level, chapter) {
+  return Object.keys(CHAPTER_PARTS).map((p) => {
+    const part = Number(p);
+    try {
+      const s = JSON.parse(fs.readFileSync(chapterFile(key, level, chapter, part), 'utf8'));
+      return { part, minutes: CHAPTER_PARTS[part], ready: true, id: s.id, title: s.title, title_en: s.title_en, scenario: s.scenario, sentences: s.sentences.length };
+    } catch {
+      return { part, minutes: CHAPTER_PARTS[part], ready: false, writing: chapterBuilding.has(`${hashKey(key)}|${level}-${chapter}-${part}`) };
+    }
+  });
+}
+
+function chapterRequest(b) {
+  const level = HSK[b.level] ? Number(b.level) : 0;
+  const chapter = Math.floor(Number(b.chapter));
+  const part = Math.floor(Number(b.part));
+  if (!level || !(chapter >= 1 && (chapter - 1) * 10 < HSK[level].length) || !CHAPTER_PARTS[part]) throw new Error('unknown chapter story');
+  const older = (Array.isArray(b.older) ? b.older : []).map(String).filter((w) => w && w.length <= 8).slice(0, 40);
+  return { level, chapter, part, older };
+}
+
+// The correction at the end: the learner's weakest sentences with what was heard, explained by the AI.
+export async function correctChapterStory({ story, results }, key) {
+  const weak = results.filter((r) => story.sentences[r.i] && r.score < 85).sort((a, b) => a.score - b.score).slice(0, 20)
+    .sort((a, b) => a.i - b.i);
+  const avg = results.length ? Math.round(results.reduce((n, r) => n + r.score, 0) / results.length) : 0;
+  if (!weak.length) return { summary: '', items: [], avg };
+  const sys = `You are a warm but precise native Mandarin speaking coach. A foreign learner (New HSK ${LEVEL_NAMES[story.level]}) repeated a story
+sentence by sentence after a storyteller. Below are the sentences they found hardest: the correct sentence and what speech recognition heard.
+Recognition can make homophone mistakes: if what was heard sounds the same as the target, say it was fine.
+For each sentence say briefly what went wrong (missing words, wrong word, wrong tone/sound likely, word order) and give one practical tip.
+Return ONLY JSON:
+{"summary": "2-3 sentences in English: overall feedback on their speaking, the main pattern of mistakes, encouragement",
+ "items": [ {"i": sentence number, "problem": "short English", "tip": "short English tip"} ]}
+Valid JSON only: no double quote characters inside text values.`;
+  const user = weak.map((r) => `#${r.i} target: ${story.sentences[r.i].zh}\n#${r.i} heard: ${r.said || '(nothing)'}`).join('\n');
+  const { json, usage } = await chatJson(sys, 0.2, user, 4000);
+  addChatUsage(key, 'grading', usage);
+  const items = (json.items || []).filter((x) => x && story.sentences[Number(x.i)])
+    .map((x) => ({ i: Number(x.i), problem: String(x.problem || ''), tip: String(x.tip || '') }));
+  return { summary: String(json.summary || ''), items, avg };
+}
+
 // ---------------------------------------------------------------- tutor voice (Doubao speech synthesis 2.0)
 
 // The tutor's native male voice. Each sentence is synthesised once and saved, so lessons shared by
@@ -388,10 +619,13 @@ const TTS_URL = 'https://openspeech.bytedance.com/api/v3/tts/unidirectional';
 const TTS_PRICE_PER_CHAR = 3 / 10000;
 const TTS_DIR = path.join(DATA, 'tts');
 const ttsVoice = () => process.env.TTS_VOICE || 'zh_male_yuanboxiaoshu_uranus_bigtts';
+// The chapter stories' storyteller (the girl in hanfu) has her own female voice.
+const storyVoice = () => process.env.STORY_VOICE || 'zh_female_vv_uranus_bigtts';
 const ttsBuilding = new Map();
 
-export async function tutorVoice(text, rate, key) {
-  const id = createHash('sha1').update(`${ttsVoice()}|${rate}|${text}`).digest('hex');
+export async function tutorVoice(text, rate, key, who = 'tutor') {
+  const voice = who === 'story' ? storyVoice() : ttsVoice();
+  const id = createHash('sha1').update(`${voice}|${rate}|${text}`).digest('hex');
   const file = path.join(TTS_DIR, id.slice(0, 2), `${id}.mp3`);
   if (fs.existsSync(file)) return file;
   if (ttsBuilding.has(id)) return ttsBuilding.get(id);
@@ -401,7 +635,7 @@ export async function tutorVoice(text, rate, key) {
     else { headers['X-Api-App-Id'] = process.env.SPEECH_APP_ID; headers['X-Api-Access-Key'] = process.env.SPEECH_ACCESS_TOKEN; }
     const res = await fetch(TTS_URL, {
       method: 'POST', headers, signal: AbortSignal.timeout(30000),
-      body: JSON.stringify({ user: { uid: 'mishu-tutor' }, req_params: { text, speaker: ttsVoice(), audio_params: { format: 'mp3', sample_rate: 24000, speech_rate: rate } } }),
+      body: JSON.stringify({ user: { uid: 'mishu-tutor' }, req_params: { text, speaker: voice, audio_params: { format: 'mp3', sample_rate: 24000, speech_rate: rate } } }),
     });
     const body = await res.text();
     if (!res.ok) throw new Error(`voice service HTTP ${res.status}: ${body.slice(0, 200)}`);
@@ -579,7 +813,7 @@ export async function handleTutorApi(req, res, url, keyOk, sendJson) {
       const text = (url.searchParams.get('text') || '').trim().slice(0, 300);
       if (!text) return sendJson(res, { error: 'no text' }, 400);
       const rate = Math.max(-50, Math.min(50, Math.round(Number(url.searchParams.get('rate')) || 0)));
-      const file = await tutorVoice(text, rate, key);
+      const file = await tutorVoice(text, rate, key, url.searchParams.get('v') === 'story' ? 'story' : 'tutor');
       res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'private, max-age=31536000' });
       return fs.createReadStream(file).pipe(res);
     }
@@ -592,6 +826,28 @@ export async function handleTutorApi(req, res, url, keyOk, sendJson) {
       return sendJson(res, { ok: true });
     }
     if (route === 'story') return sendJson(res, loadStory(key, url.searchParams.get('id') || ''));
+    if (route === 'chapter-status') {
+      return sendJson(res, { parts: chapterStatus(key, Number(url.searchParams.get('level')), Number(url.searchParams.get('chapter'))) });
+    }
+    if (route === 'chapter-story' && req.method === 'POST') {
+      if (!tutorReady()) return sendJson(res, { error: 'Tutor model not set up on the server' }, 503);
+      return sendJson(res, await chapterStory(chapterRequest(await readBody(req)), key));
+    }
+    if (route === 'chapter-prepare' && req.method === 'POST') {
+      // Write a story in the background (e.g. the next, longer one) so it opens without waiting.
+      if (tutorReady()) chapterStory(chapterRequest(await readBody(req)), key).catch((err) => console.log(`  tutor: preparing chapter story failed: ${err.message}`));
+      return sendJson(res, { ok: true });
+    }
+    if (route === 'chapter-correct' && req.method === 'POST') {
+      const b = await readBody(req);
+      const story = loadStory(key, String(b.id || ''));
+      const results = (Array.isArray(b.results) ? b.results : []).slice(0, 400)
+        .map((r) => ({ i: Math.floor(Number(r.i)), score: Math.max(0, Math.min(100, Number(r.score) || 0)), said: String(r.said || '').slice(0, 120) }))
+        .filter((r) => r.i >= 0);
+      const r = await correctChapterStory({ story, results }, key);
+      console.log(`  tutor: chapter story corrected (${results.length} sentences, average ${r.avg})`);
+      return sendJson(res, r);
+    }
     if (route === 'story-retell' && req.method === 'POST') {
       const b = await readBody(req);
       if (!b.said) return sendJson(res, { error: 'nothing to check' }, 400);

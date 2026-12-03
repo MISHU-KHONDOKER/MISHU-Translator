@@ -540,7 +540,7 @@ function rms(pcm) {
 function onFrame(pcm) {
   lastFrameAt = Date.now();
   framesSinceReport++;
-  if (tutorRec) return sendAudio(2, pcm);
+  if (tutorRec) return tutorMuted ? undefined : sendAudio(2, pcm);
   if (talking) return sendAudio(1, pcm);
   if (!listening) return;
   if (micGated()) { preroll = []; return; }
@@ -682,6 +682,7 @@ $('hotWords').onchange = (e) => { saveSetting('hotWords', e.target.value.trim())
 
 // tutor.js (the Tutor tab) uses this page's server connection, microphone and speech unlock.
 let tutorRec = false;
+let tutorMuted = false; // story practice: the mic stays open but sends nothing while the storyteller speaks
 let resolveKeyReady;
 const tutorBridge = {
   onMessage: null,
@@ -695,11 +696,14 @@ const tutorBridge = {
     sendJson({ type: 'start', stream: 'tutor', dir: 'zh-en' });
     await ensureMic(!micAlive() || Date.now() - lastFrameAt > 3000);
     lastFrameAt = Date.now();
+    tutorMuted = false;
     tutorRec = true;
   },
+  muteRec(on) { tutorMuted = !!on; },
   stopRec() {
     if (!tutorRec) return;
     tutorRec = false;
+    tutorMuted = false;
     sendJson({ type: 'end', stream: 'tutor' });
   },
   // Leaving the translator for the tutor: stop listening so the two never share the mic.
