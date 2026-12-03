@@ -657,8 +657,8 @@ async function renderHome() {
     </div>`;
   });
   rows.push(`<div class="j-row" style="--x:50%">
-      <button type="button" class="j-node chest${left ? '' : ' open'}" data-act="pathChest" data-level="${state.level}" data-chapter="${ch + 1}" data-left="${left}">🎁</button>
-      <small class="j-cap">${left ? `Chapter stories · ${left} word${left > 1 ? 's' : ''} to go` : 'Chapter stories are open!'}</small>
+      <button type="button" class="j-node chest open" data-act="pathChest" data-level="${state.level}" data-chapter="${ch + 1}" data-left="${left}">🎁</button>
+      <small class="j-cap">Chapter stories · tap to open</small>
     </div>`);
   // Dotted line through the node centres.
   const pts = [...PATH_X.slice(0, words.length), 50].map((x, k) => [x, k * PATH_ROW + PATH_ROW / 2]);
@@ -694,13 +694,13 @@ function closeSheet() {
   for (const el of view.querySelectorAll('.j-dim, .j-sheet')) el.remove();
 }
 actions.closeSheet = closeSheet;
+// The chapter's 4 stories open whenever the learner wants (finished chapter or not).
 actions.pathChest = (d) => {
   if (d.left === '0') {
     (state.chapterStories ??= {})[`${d.level}-${d.chapter}`] = today();
     save();
-    return renderChapterStories(Number(d.level), Number(d.chapter));
   }
-  toast(`Learn all 10 words of chapter ${d.chapter} to open its 4 stories 🎁 (${d.left} to go).`);
+  return renderChapterStories(Number(d.level), Number(d.chapter));
 };
 
 function greeting() {
@@ -1557,15 +1557,21 @@ async function chapterWords(level, chapter) {
   return list.slice((chapter - 1) * 10, chapter * 10).map((w) => w[0]);
 }
 
-// Chapters of a level whose 10 words are all learned.
-async function finishedChapters(level) {
+// Chapters to list on Story home: the current chapter of the path, finished chapters, and chapters
+// whose stories were started (any order: a skipped word never hides a chapter).
+async function storyChapters(level) {
   const list = await levelWords(level);
-  const out = [];
+  const out = new Set();
+  const next = list.findIndex((w) => !state.words[w[0]]);
+  out.add(Math.floor((next < 0 ? list.length - 1 : next) / 10) + 1);
   for (let c = 0; c * 10 < list.length; c++) {
-    const words = list.slice(c * 10, c * 10 + 10);
-    if (words.every((w) => state.words[w[0]])) out.push(c + 1); else break;
+    if (list.slice(c * 10, c * 10 + 10).every((w) => state.words[w[0]])) out.add(c + 1);
   }
-  return out;
+  for (const k of Object.keys(state.cs || {})) {
+    const [l, c] = k.split('-').map(Number);
+    if (l === level && Object.keys(state.cs[k].parts).length) out.add(c);
+  }
+  return [...out].sort((a, b) => b - a);
 }
 
 // ---------- the 4 stories of one chapter
@@ -1974,19 +1980,30 @@ actions.csWords = () => renderStoryWords();
 async function fillChapterList() {
   const el = document.getElementById('csList');
   if (!el) return;
-  const chapters = await finishedChapters(state.level).catch(() => []);
+  const chapters = await storyChapters(state.level).catch(() => []);
   if (!document.getElementById('csList')) return;
-  if (!chapters.length) {
-    el.innerHTML = '<div class="t-card t-muted">Finish the 10 words of a chapter on your path to open its 4 stories.</div>';
-    return;
-  }
-  el.innerHTML = `<div class="t-story-list">${chapters.slice().reverse().map((c) => {
+  el.innerHTML = `<div class="t-story-list">${chapters.map((c) => {
     const info = csInfo(state.level, c);
     const n = [1, 2, 3, 4].filter((p) => info.parts[p]?.done).length;
     return `<button type="button" class="t-story-item" data-act="csChapter" data-level="${state.level}" data-chapter="${c}">
       <b>${levelName(state.level)} · Chapter ${c}</b><small>4 stories · 5, 10, 15, 20 min</small><span>${n === 4 ? '✓ All 4 done' : `${n} of 4 done`}</span></button>`;
-  }).join('')}</div>`;
+  }).join('')}</div>
+    <div class="t-card t-chapter-pick">
+      <b>Stories for any chapter</b>
+      <div class="t-pick-row">
+        <select id="csLevel">${LEVELS.map(([n, name]) => `<option value="${n}" ${n === state.level ? 'selected' : ''}>${name}</option>`).join('')}</select>
+        <label>Chapter <input id="csNum" type="number" min="1" value="1" inputmode="numeric"></label>
+        <button type="button" class="t-chip" data-act="csPick">📖 Open</button>
+      </div>
+    </div>`;
 }
+actions.csPick = () => {
+  const level = Number(document.getElementById('csLevel').value);
+  const max = Math.ceil((LEVELS.find((l) => l[0] === level)?.[3] || 10) / 10);
+  const chapter = Number(document.getElementById('csNum').value);
+  if (!(chapter >= 1 && chapter <= max)) return toast(`${levelName(level)} has chapters 1 to ${max}.`);
+  renderChapterStories(level, chapter);
+};
 
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible' && P?.running) pausePractice();
