@@ -620,7 +620,7 @@ const TTS_PRICE_PER_CHAR = 3 / 10000;
 const TTS_DIR = path.join(DATA, 'tts');
 const ttsVoice = () => process.env.TTS_VOICE || 'zh_male_yuanboxiaoshu_uranus_bigtts';
 // The chapter stories' storyteller (the girl in hanfu) has her own female voice.
-const storyVoice = () => process.env.STORY_VOICE || 'zh_female_tianmeiyueyue_uranus_bigtts';
+const storyVoice = () => process.env.STORY_VOICE || 'zh_female_jiaochuannv_uranus_bigtts';
 const ttsBuilding = new Map();
 
 export async function tutorVoice(text, rate, key, who = 'tutor') {
