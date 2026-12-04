@@ -38,6 +38,7 @@ export function createSiStream({ stream, from, to, hotWords, send }) {
   const segs = new Segments(stream, send);
   let ws = null;
   let sessionId = null;
+  let logId = ''; // X-Tt-Logid of the current connection - Volcengine support asks for it.
   let ready = false;
   let ended = false;
   let queue = [];
@@ -106,6 +107,9 @@ export function createSiStream({ stream, from, to, hotWords, send }) {
     send({ type: 'status', stream, state: 'connecting' });
     // Without a handshake timeout, a connect attempt during a network freeze can hang for good.
     ws = new WebSocket(AST_URL, { headers: authHeaders(), handshakeTimeout: 6000 });
+    logId = '';
+    ws.on('upgrade', (res) => { logId = res.headers['x-tt-logid'] || ''; });
+    const ids = () => `logid=${logId || '-'} session=${sessionId}`;
 
     ws.on('open', () => {
       sendPb([
@@ -128,6 +132,7 @@ export function createSiStream({ stream, from, to, hotWords, send }) {
         case EV.SessionStarted:
           ready = true;
           failures = 0;
+          console.log(`  (${stream} Doubao session live ${ids()})`);
           send({ type: 'status', stream, state: 'live' });
           // Audio queued while connecting is sent by the 100 ms pacer.
           if (ended) finish();
@@ -171,6 +176,7 @@ export function createSiStream({ stream, from, to, hotWords, send }) {
           break;
         case EV.SessionFailed:
           // Timeouts / transient server errors: reconnect quietly (logged on the PC only).
+          console.log(`  (${stream} Doubao error ${num(metaFields, 3)} ${str(metaFields, 4)} ${ids()})`);
           if (failures >= 2) {
             send({ type: 'error', stream, message: `Interpretation failed: ${num(metaFields, 3)} ${str(metaFields, 4)}` });
           } else {
@@ -184,6 +190,7 @@ export function createSiStream({ stream, from, to, hotWords, send }) {
           break;
         default:
           if (num(metaFields, 3) && num(metaFields, 3) !== 20000000) {
+            console.log(`  (${stream} Doubao error ${num(metaFields, 3)} ${str(metaFields, 4)} ${ids()})`);
             send({ type: 'error', stream, message: `Interpretation: ${num(metaFields, 3)} ${str(metaFields, 4)}` });
           }
       }
